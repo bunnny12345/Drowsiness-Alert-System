@@ -1,134 +1,68 @@
 import cv2
-import numpy as np
+import threading
+import queue
+from detector import EyeDetector
+from alarm_controller import AlarmController
 
-import tensorflow as tf
+# Configuration
+roi_queue = queue.Queue(maxsize=1)
+result_queue = queue.Queue(maxsize=1)
 
-import pygame
-import time
-import dlib
+def inference_worker():
+    detector = EyeDetector()
+    while True:
+        frame, roi = roi_queue.get()
+        result = detector.detect_drowsiness(frame, roi)
+        if not result_queue.full():
+            result_queue.put(result)
 
-
-
-cnn=tf.keras.models.load_model('drowziness_model2.h5')
-
-
-pygame.mixer.init()
-pygame.mixer.music.load("AlarmTone.mp3")
-
-
-
-
-
-cap=cv2.VideoCapture(0)
-
-ret,frame=cap.read()
-
-
-# Create tracker from cv2.legacy
-tracker = cv2.legacy.TrackerCSRT_create()
-check=0
-no_face_check=0
-detector=dlib.get_frontal_face_detector()
-predictor=dlib.shape_predictor("shape_predictor_68_face_landmarks.dat")
-
-def pic_show(frame,roi1):
-    global check,no_face_check
-    a,b,wid,height=tuple(map(int,roi1))
-    h, w = frame.shape[:2]
-    if a < 0 or b < 0 or a + wid > w or b + height > h:
-        print("ROI is out of frame bounds. Skipping this frame.")
-        return
-    
-
-    mask=frame[b:b+height,a:a+wid]
-    if mask.size == 0:
-        print("Mask is empty. Skipping frame.")
-        return
-    
-    mask=cv2.cvtColor(mask,cv2.COLOR_BGR2GRAY)
-    faces1=detector(mask)
-    
-    if(len(faces1)!=0):
-         no_face_check=0
-         if pygame.mixer.get_busy():
-             pygame.mixer.music.stop()
-            
-         
-         mask=cv2.cvtColor(mask,cv2.COLOR_GRAY2RGB)
-         mask=mask/255.0
-         mask=cv2.resize(mask,(64,64))
-         mask=np.expand_dims(mask, axis=0)
-         result=cnn.predict(mask,verbose=0)
-         
-         mask=np.squeeze(mask,axis=0)
-         if (result[0][0]<0.25):
-            print(result[0][0])
-                 
-                 
-            check=check+1
-                
-            time.sleep(0.1)
-            if (check>=3):
-                if not pygame.mixer.get_busy():
-                    pygame.mixer.music.play(-1)
-                           
-                     
-         else:
-          check=0
-          if pygame.mixer.music.get_busy():
-             pygame.mixer.music.stop()
-                
-             
-        
-        
-         
-    else:
-         print("No Face Detected")
-       
-         no_face_check=no_face_check+1
-         time.sleep(0.3)
-         if(no_face_check>=3):
-             if not pygame.mixer.music.get_busy():
-                 pygame.mixer.music.play(-1)
-            
-             
-        
-cap = cv2.VideoCapture(0)
-ret, frame = cap.read()
-
-# Select ROI (interactive window may not show in Spyder IDE)
-roi = cv2.selectROI("Select ROI", frame, fromCenter=False, showCrosshair=True)
-cv2.destroyWindow("Select ROI")
-
-# Initialize tracker
-tracker.init(frame, roi)
-
-while True:
+def main():
+    cap = cv2.VideoCapture(0)
     ret, frame = cap.read()
-    if not ret:
-        break
+    roi = cv2.selectROI("Select ROI", frame, fromCenter=False, showCrosshair=True)
+    cv2.destroyWindow("Select ROI")
+    
+    # Using cv2.legacy tracker as per original code
+    tracker = cv2.legacy.TrackerCSRT_create()
+    tracker.init(frame, roi)
+    
+    alarm = AlarmController()
+    threading.Thread(target=inference_worker, daemon=True).start()
+    
+    drowsy_counter = 0
+    no_face_counter = 0
 
-    success, roi = tracker.update(frame)
-    x, y, w, h = tuple(map(int, roi))
-
-    if success:
+    while True:
+        ret, frame = cap.read()
+        if not ret: break
         
-        cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 0, 255), 3)
-        pic_show(frame, roi)
-    else:
-        cv2.putText(frame, "Tracking failure", (100, 200),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
-       
+        success, roi = tracker.update(frame)
+        if success:
+            x, y, w, h = tuple(map(int, roi))
+            cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 0, 255), 3)
+            
+            if roi_queue.empty():
+                roi_queue.put((frame.copy(), roi))
+                
+            if not result_queue.empty():
+                res = result_queue.get()
+                if res == "DROWSY":
+                    drowsy_counter += 1
+                    no_face_counter = 0
+                    if drowsy_counter >= 3: alarm.play()
+                elif res == "NO_FACE":
+                    no_face_counter += 1
+                    if no_face_counter >= 3: alarm.play()
+                else:
+                    drowsy_counter = 0
+                    no_face_counter = 0
+                    alarm.stop()
+        
+        cv2.imshow("Drowsiness Monitor", frame)
+        if cv2.waitKey(1) & 0xFF == ord('q'): break
 
-    cv2.imshow("Tracking", frame)
+    cap.release()
+    cv2.destroyAllWindows()
 
-    # Press 'q' to exit
-    if cv2.waitKey(1) & 0xFF == ord('q'):
-        break
-
-cap.release()
-cv2.destroyAllWindows()
-
-
-
-
+if __name__ == "__main__":
+    main()
