@@ -1,0 +1,5 @@
+{
+  "drowsiness_threshold": 0.25,
+  "consecutive_frames_alarm": 3,
+  "max_tracking_failure_frames": 10
+}
